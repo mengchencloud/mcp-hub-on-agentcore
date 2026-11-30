@@ -1,0 +1,84 @@
+# Copy to terraform.tfvars and adjust.
+#   cp terraform.tfvars.example terraform.tfvars
+
+region       = "cn-northwest-1"
+project_name = "agentcore-mcp-hub"
+
+deploy_aws_api = true
+deploy_aws_doc = true
+
+# Set by scripts/build-and-push-*.sh after a successful ARM64 push.
+# Leave empty on the first apply; the runtime then points at "<repo>:arm64".
+# aws_api_image = "<account-id>.dkr.ecr.cn-northwest-1.amazonaws.com.cn/agentcore-mcp-hub/aws-api:arm64"
+# aws_doc_image = "<account-id>.dkr.ecr.cn-northwest-1.amazonaws.com.cn/agentcore-mcp-hub/aws-doc:arm64"
+
+# ---------------------------------------------------------------------------
+# Inbound authorization
+#
+# Default (both left unset) = IAM SigV4. Recommended for internal platforms:
+# it reuses existing IAM/SSO identities and there is no long-lived token to leak.
+#
+# To use OAuth/JWT instead, point at an OIDC-compliant IdP. In the China
+# regions Amazon Cognito CANNOT be used here, and private IdP endpoints are
+# not supported, so the discovery URL must be publicly resolvable.
+# ---------------------------------------------------------------------------
+# jwt_discovery_url    = "https://<your-idp>/.well-known/openid-configuration"
+# jwt_allowed_audience = ["agentcore-mcp-hub"]
+# jwt_allowed_clients  = ["<client-id>"]
+
+# MicroVM is the only capacity provider in the China regions, so 8 h is the
+# hard ceiling. The Instances provider (14-day sessions) is not available.
+idle_session_timeout_seconds = 900
+max_session_lifetime_seconds = 28800
+
+cross_account_role_name = "McpCrossAccountReadOnly"
+
+# ---------------------------------------------------------------------------
+# Request header pass-through (caller context into the container)
+#
+# Default is none. Two meaningfully different options:
+#
+#   "Authorization"
+#     Forwards the JWT so the server can validate it and read user claims.
+#     This is VERIFIED identity. Requires jwt_discovery_url to be set above —
+#     the platform rejects this header on a SigV4-only runtime.
+#
+#   "X-Amzn-Bedrock-AgentCore-Runtime-Custom-UserId"
+#     Forwards whatever the client puts there. Works with SigV4, but the value
+#     is CLIENT-ASSERTED and unverified. Use for logging and session scoping,
+#     never as an authorization control.
+#
+# The SigV4 caller ARN itself can never be forwarded: x-amz-* / x-amzn-* are
+# reserved for signing. CloudTrail is your audit trail instead.
+# ---------------------------------------------------------------------------
+# request_header_allowlist = ["X-Amzn-Bedrock-AgentCore-Runtime-Custom-UserId"]
+
+# ---------------------------------------------------------------------------
+# Source IP allowlist (resource-based policy, not a security group)
+#
+# Pins invocation to known egress CIDRs - the AgentCore equivalent of the ALB
+# security-group allowlist, enforced by IAM. Generates an explicit Deny on
+# NotIpAddress, attached to BOTH the runtime and its DEFAULT endpoint because
+# authorization is hierarchical.
+#
+# aws:SourceIp is the PUBLIC IP seen by the AWS endpoint, so behind corporate
+# NAT you allowlist the NAT egress range, not the laptop.
+#
+# For "must not traverse the public internet": there is no PrivateLink endpoint
+# for the Runtime data plane in the China regions, so that requirement needs a
+# Gateway in front. See docs/access-control.md section 3.
+# ---------------------------------------------------------------------------
+# allowed_source_cidrs = ["203.0.113.10/32"]
+
+# ---------------------------------------------------------------------------
+# aws-api read-only enforcement (server side)
+#
+# Default true. Sets READ_OPERATIONS_ONLY on the runtime, so call_aws refuses
+# mutating CLI commands while remaining available.
+#
+# Do NOT try to achieve this with the proxy's --read-only flag instead: that
+# drops every tool without readOnlyHint=true, which removes call_aws entirely
+# (verified: 4 tools -> 2). IAM is still the primary control; the execution
+# role already carries ReadOnlyAccess.
+# ---------------------------------------------------------------------------
+# aws_api_read_operations_only = true

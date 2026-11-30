@@ -1,0 +1,35 @@
+# Terraform
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan*
+crash.log
+
+# Local config - may contain account IDs, IdP URLs, image URIs
+terraform.tfvars
+*.auto.tfvars
+
+# Never commit IP addresses. The allowlist is applied out-of-band by
+# scripts/update-ip-policy.ps1, which auto-detects the current public IP and
+# writes the policy JSON to the OS temp dir - so no IP reaches this repo or
+# tfstate. Keep allowed_source_cidrs UNSET in terraform.tfvars.
+#
+# The script itself holds no addresses and is safe to commit. To exclude it
+# anyway, uncomment:
+# scripts/update-ip-policy.ps1
+*.ip
+*.ips
+ip-allowlist*
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.swp

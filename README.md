@@ -1,165 +1,161 @@
-# agentcore-mcp-hub-awscn
+# mcp-hub-on-agentcore
 
-Host AWS MCP servers on **Amazon Bedrock AgentCore Runtime** in the AWS China
-regions. No ALB, no VPC, no bearer tokens, no always-on tasks.
-
-在 **Amazon Bedrock AgentCore Runtime** 上托管 AWS MCP Server（中国区）。
-不需要 ALB、不需要自建 VPC、不需要 Bearer Token、不需要常驻任务。
-
-> **Demo / reference project.** This is the AgentCore counterpart to the
-> ALB + ECS Fargate deployment pattern
-> ([mcp-hub-on-ecs](https://github.com/mengchencloud/mcp-hub-on-ecs)).
-> It ships the two general-purpose servers only: `aws-api` and `aws-doc`.
->
-> **演示 / 参考项目。** 这是 ALB + ECS Fargate 方案
-> （[mcp-hub-on-ecs](https://github.com/mengchencloud/mcp-hub-on-ecs)）的
-> AgentCore 对照版本，只包含两个通用 server：`aws-api` 和 `aws-doc`。
+[English](#english) | [中文](#中文)
 
 ---
 
-## Why / 为什么
+## English
 
-A self-managed MCP platform on ALB + ECS makes you own TLS termination, path
-routing, token issuance and rotation, a VPC with NAT, security-group allowlists,
-and 24/7 Fargate billing. AgentCore Runtime removes all of it and adds
-per-session microVM isolation. The trade-offs are real and documented in
+Run the AWS MCP servers `aws-api` and `aws-doc` on Amazon Bedrock AgentCore
+Runtime in the AWS China regions (`cn-north-1`, `cn-northwest-1`).
+
+This is a reference project. It does the same job as
+[mcp-hub-on-ecs](https://github.com/mengchencloud/mcp-hub-on-ecs), which runs
+the servers on ECS Fargate behind an ALB. Here there is no ALB, no VPC, no
+bearer token and no task running around the clock.
+
+### Why AgentCore
+
+With ALB + ECS you run TLS termination, path routing, token issuing and
+rotation, a VPC with NAT, security-group allowlists, and Fargate tasks billed
+24/7. AgentCore Runtime takes care of all of that and runs each session in its
+own microVM. It also has limits, listed in
 [`docs/alb-ecs-vs-agentcore.md`](docs/alb-ecs-vs-agentcore.md).
-
-ALB + ECS 自建方案要求你自己负责 TLS 终结、路径路由、Token 发放与轮转、
-带 NAT 的 VPC、安全组白名单，以及 7×24 的 Fargate 计费。AgentCore Runtime
-把这些全部拿掉，并换来会话级 microVM 硬隔离。代价同样真实，逐项记录在
-[`docs/alb-ecs-vs-agentcore.md`](docs/alb-ecs-vs-agentcore.md)。
 
 | | ALB + ECS | AgentCore |
 |---|---|---|
-| Resources per service / 每服务资源数 | ~8 | 1 |
-| Shared infra / 共享基础设施 | VPC · NAT · ALB · ACM · DNS · SG | — |
-| Billing / 计费 | 24/7 task-seconds | active CPU + memory |
-| Client auth / 客户端认证 | long-lived bearer token | IAM SigV4 |
-| Isolation / 隔离 | shared process | microVM per session |
+| Resources per service | about 8 | 1 |
+| Shared infrastructure | VPC, NAT, ALB, ACM, DNS, security groups | none |
+| Billing | task-seconds, 24/7 | active CPU and memory |
+| Client auth | long-lived bearer token | IAM SigV4 |
+| Isolation | shared process | one microVM per session |
 
----
+### Services
 
-## Services / 服务
-
-| Service | Tools | Source branch | Why not upstream |
+| Service | What it does | Source branch | Why not upstream |
 |---|---|---|---|
-| `aws-api` | AWS CLI execution | `feat/cross-account-support` | upstream has no cross-account `AssumeRole` (PR #2702) |
-| `aws-doc` | AWS China documentation search | `feature/aws-doc-streamable-http` | upstream has **no streamable-HTTP transport at all** (PR #2247) |
+| `aws-api` | runs AWS CLI commands | `feat/cross-account-support` | upstream has no cross-account `AssumeRole` (PR #2702) |
+| `aws-doc` | searches AWS China documentation | `feature/aws-doc-streamable-http` | upstream has no streamable-HTTP transport (PR #2247) |
 
-Both build from a fork of `awslabs/mcp`. The `aws-doc` case is blocking rather
-than cosmetic: AgentCore Runtime can only host streamable-HTTP MCP servers, so
-the stdio-only upstream version cannot be deployed here at all. Switch to
-upstream once both PRs merge — see the header of `scripts/build-and-push.sh`.
+Both images are built from the fork
+[mengchencloud/mcp](https://github.com/mengchencloud/mcp) of `awslabs/mcp`.
+For `aws-doc` the fork is required: AgentCore Runtime only hosts
+streamable-HTTP MCP servers, and the upstream server only speaks stdio. When
+both PRs are merged upstream you can build from `awslabs/mcp` instead (see the
+header of `scripts/build-and-push.sh`).
 
-两者都从 `awslabs/mcp` 的 fork 构建。`aws-doc` 这一项是硬阻塞而非可选优化：
-AgentCore Runtime 只能托管 streamable-HTTP 的 MCP server，上游只有 stdio 的
-版本根本部署不上去。两个 PR 合并后可切回上游，见 `scripts/build-and-push.sh`
-文件头。
+Servers for internal or account-specific work (cost collection, script
+runners, ticketing) are not part of this project.
 
-Internal / customer-specific servers (cost, script runner, ticketing) are
-deliberately **not** here — they belong in a separate private project.
+### Prerequisites
 
-内部专用 server（成本采集、脚本执行、工单等）**刻意不放在这里**，
-应另起私有项目。
+- An AWS China account
+- Terraform 1.5 or later, AWS provider 6.60 or later (for the
+  `aws_bedrockagentcore_*` resources)
+- Python 3.9 or later with `boto3` (verification script, Linux scripts)
+- Linux scripts: bash 4 or later, AWS CLI v2, `curl`
+- Local Docker with buildx only if you build images on your own machine
 
----
+AgentCore Runtime only accepts ARM64 images. The API accepts an x86_64 image,
+and the container then fails to start.
 
-## Prerequisites / 前置条件
+### Quick start
 
-- An AWS China account in `cn-north-1` or `cn-northwest-1`
-- Terraform >= 1.5 (AWS provider >= 6.60 — `aws_bedrockagentcore_*` resources)
-- Docker with **buildx** (ARM64 cross-build is mandatory)
-- Python >= 3.9 with `boto3` (for the verification script)
+Every script has a Windows version (`.ps1`) and a Linux version (`.sh`) with
+the same behaviour. Images are built on ARM64 CodeBuild in the target region,
+so you do not need Docker locally.
 
-> AgentCore Runtime only accepts **ARM64** images. An x86_64 image is accepted
-> by the API and then fails to start.
->
-> AgentCore Runtime 只接受 **ARM64** 镜像。x86_64 镜像能被 API 接受，
-> 但容器起不来 —— 这是最常见的坑。
+#### 1. Create the ECR repositories, IAM roles and the builder
 
----
-
-## Quick start / 快速开始
-
-No local Docker required — images are built on ARM64 CodeBuild compute in the
-target region, so the architecture is correct by construction.
-
-不需要本地 Docker —— 镜像在目标区域的 ARM64 CodeBuild 上构建，架构天然正确。
-
-### 1. Create ECR repositories, IAM roles and the builder
+Windows (PowerShell):
 
 ```powershell
 cd terraform
-cp terraform.tfvars.example terraform.tfvars
+copy terraform.tfvars.example terraform.tfvars
 terraform init
 terraform apply "-target=aws_ecr_repository.mcp" "-target=aws_ecr_lifecycle_policy.mcp" "-target=aws_codebuild_project.builder" "-target=aws_iam_role_policy.codebuild"
 ```
 
-> PowerShell splits bare `-target=...`, so quote each one.
-> PowerShell 会拆开未加引号的 `-target=...`，每个都要加引号。
+PowerShell splits an unquoted `-target=...` argument, so each one is quoted.
 
-### 2. Build and push ARM64 images / 构建并推送 ARM64 镜像
+Linux:
+
+```bash
+cd terraform
+cp terraform.tfvars.example terraform.tfvars
+terraform init
+terraform apply -target=aws_ecr_repository.mcp -target=aws_ecr_lifecycle_policy.mcp \
+  -target=aws_codebuild_project.builder -target=aws_iam_role_policy.codebuild
+```
+
+#### 2. Build and push the ARM64 images
 
 ```powershell
 cd ..
-.\scripts\build.ps1                    # both services / 两个服务
-.\scripts\build.ps1 -Service aws-doc   # just one / 只构建一个
+.\scripts\build.ps1                    # both services
+.\scripts\build.ps1 -Service aws-doc   # one service
 ```
 
-The build verifies `docker image inspect --format '{{.Architecture}}'` is
-`arm64` before pushing, then writes the image URIs into `terraform.tfvars`.
+```bash
+cd ..
+./scripts/build.sh                     # both services
+./scripts/build.sh aws-doc             # one service
+```
 
-构建会在推送前校验架构确实是 `arm64`，然后把镜像 URI 写回 `terraform.tfvars`。
+The build checks that `docker image inspect --format '{{.Architecture}}'`
+returns `arm64` before it pushes. The scripts then write the image URIs into
+`terraform.tfvars`.
 
-> Have local Docker and prefer to build on your machine? `scripts/build-and-push.sh`
-> does the same thing with `docker buildx`.
-> 本机有 Docker 想本地构建？`scripts/build-and-push.sh` 用 `buildx` 做同样的事。
+To build on your own machine with Docker instead, use
+`scripts/build-and-push.sh` (requires `docker buildx`).
 
-### 3. Create the runtimes / 创建 Runtime
+#### 3. Create the runtimes
 
-```powershell
+```bash
 cd terraform
 terraform apply
 ```
 
-Runtime creation takes about 4 minutes each.
-每个 Runtime 创建约 4 分钟。
+Each runtime takes about 4 minutes to create.
 
-### 4. Restrict by source IP / 限制来源 IP
+#### 4. Allow only your source IP
 
 ```powershell
 cd ..
-.\scripts\update-ip-policy.ps1          # auto-detect this machine's public IP
-.\scripts\update-ip-policy.ps1 -Show    # inspect what is attached
-.\scripts\update-ip-policy.ps1 -Remove  # lift the restriction
+.\scripts\update-ip-policy.ps1          # detect this machine's public IP
+.\scripts\update-ip-policy.ps1 -Show    # print the attached policies
+.\scripts\update-ip-policy.ps1 -Remove  # remove the restriction
 ```
 
-Applied **out-of-band on purpose**: no IP is ever written into
-`terraform.tfvars` or tfstate. Keep `allowed_source_cidrs` unset so Terraform
-reports no drift.
+```bash
+cd ..
+./scripts/update-ip-policy.sh            # detect this machine's public IP
+./scripts/update-ip-policy.sh --show
+./scripts/update-ip-policy.sh --remove
+./scripts/update-ip-policy.sh --dry-run  # print the policies, apply nothing
+```
 
-**刻意走带外应用**：IP 不会写进 `terraform.tfvars`，也不进 tfstate。
-`allowed_source_cidrs` 保持不设置，Terraform 就不会报漂移。
+The script calls the AgentCore API directly, so the IP never goes into
+`terraform.tfvars` or tfstate. Leave `allowed_source_cidrs` unset and
+Terraform reports no drift.
 
-### 5. Verify / 验证
+If an AgentCore Gateway calls these runtimes, its calls do not come from your
+IP. Exempt the Gateway role with `-ExemptPrincipalArns <role-arn>` (Windows)
+or `--exempt <role-arn>` (Linux). The IP rule still applies to every other
+caller.
 
-```powershell
+#### 5. Verify
+
+```bash
 python scripts/verify_runtime.py --from-terraform --service aws-api
 python scripts/verify_runtime.py --from-terraform --service aws-doc
 ```
 
-Exits 0 only when the server returns a non-empty tool list.
-仅当 server 返回非空工具列表时退出码才为 0。
+The script exits with 0 only when the server returns a non-empty tool list.
 
----
+### Permission model
 
-## Permission model / 权限模型
-
-Two **independent** layers. Conflating them is the most common source of
-confusion when moving off bearer tokens.
-
-两层**彼此独立**。从 Bearer Token 迁过来时，最容易搞混的就是这两层。
+There are two separate permission layers.
 
 ```
         ┌─ layer 1: inbound ─────────┐   ┌─ layer 2: outbound ──────────┐
@@ -167,16 +163,12 @@ client ─┤ caller's own IAM identity  ├──>┤ runtime execution role   
         │ bedrock-agentcore:         │   │ ReadOnlyAccess               │
         │   InvokeAgentRuntime       │   │ sts:AssumeRole -> target acct│
         └────────────────────────────┘   └──────────────────────────────┘
-          decides WHO MAY CALL             decides WHAT THE SERVER CAN DO
-          谁可以调用                        server 能做什么
+          who may call                     what the server can do
 ```
 
-**Layer 1 — the client's permission to call.** This is what replaces the bearer
-token. Terraform creates a ready-made policy; attach it to whoever runs the
-client:
-
-**第一层 —— 客户端的调用权限。** 这是 Bearer Token 的替代品。Terraform 已
-生成好对应 policy，挂到运行客户端的身份上即可：
+**Layer 1: who may call the runtime.** This replaces the bearer token.
+Terraform creates a policy for it. Attach it to the identity that runs the
+MCP client:
 
 ```bash
 terraform output -raw client_attach_command
@@ -184,188 +176,118 @@ terraform output -raw client_attach_command
 #   --policy-arn arn:aws-cn:iam::<acct>:policy/agentcore-mcp-hub-client-invoke ...
 ```
 
-The policy grants `bedrock-agentcore:InvokeAgentRuntime`, scoped to these
-runtimes only. Note it lists **both** `<runtime-arn>` and `<runtime-arn>/*`:
-authorization is hierarchical and AWS evaluates the action against the runtime
-**and** the endpoint resource. Granting only the bare runtime ARN yields
-`AccessDenied`.
+The policy grants `bedrock-agentcore:InvokeAgentRuntime` on these runtimes
+only. It lists both `<runtime-arn>` and `<runtime-arn>/*`, because AWS checks
+the action against the runtime and against its endpoint. If you grant only the
+runtime ARN, calls fail with `AccessDenied`.
 
-该 policy 只授予这几个 Runtime 上的 `bedrock-agentcore:InvokeAgentRuntime`。
-注意它同时列出 `<runtime-arn>` 和 `<runtime-arn>/*` —— 授权是分层的，AWS 会
-对 runtime **和** endpoint 两个资源分别校验。只授裸 runtime ARN 会拿到
-`AccessDenied`。
+**Layer 2: what `aws-api` can do in AWS.** These permissions come from the
+runtime execution role, not from the caller. This works the same way as the
+ECS task role: `ReadOnlyAccess` for the same account and `sts:AssumeRole` for
+target accounts. Terraform creates and attaches the role.
 
-**Layer 2 — where `aws-api` gets its AWS permissions.** From the runtime
-execution role, **not** from the caller. Exactly like the ECS task role before
-it: `ReadOnlyAccess` for same-account reads, plus `sts:AssumeRole` into target
-accounts. Terraform creates and attaches this automatically.
+The caller's identity is not passed on to the AWS API calls. Everyone who can
+invoke the runtime gets the same AWS permissions. SigV4 controls whether you
+can call the server, not what the server can do. The ALB setup behaved the
+same way (one shared token, one shared task role), but neither setup gives you
+per-user authorization.
 
-**第二层 —— `aws-api` 的 AWS 权限从哪来。** 来自 Runtime 执行角色，**不是**
-来自调用方。和之前的 ECS Task Role 完全一致：同账号读用 `ReadOnlyAccess`，
-跨账号用 `sts:AssumeRole`。Terraform 自动创建并挂载。
+#### Passing the caller's identity into the runtime
 
-> **The caller's identity does NOT flow through to the AWS API calls.**
-> Every client that can invoke the runtime gets the same effective AWS
-> permissions. SigV4 gates *whether* you may call, not *what the server may do*.
-> This matches the old ALB behaviour (one shared token, one shared task role),
-> so it is not a regression — but it is not per-user authorization either.
->
-> **调用方身份不会透传到下游 AWS API 调用。** 任何能调用该 Runtime 的客户端，
-> 拿到的实际 AWS 权限都相同。SigV4 管的是*能不能调用*，不是*server 能做什么*。
-> 这和原来 ALB 的行为一致（一个共享 Token + 一个共享 Task Role），所以不是
-> 退步，但也确实不是按用户区分的授权。
+You can pass identity in HTTP headers. There are two ways, and they differ in
+whether the server can trust the value.
 
-### Can the caller's identity be propagated into the runtime?
-### 调用方身份能透传进 Runtime 吗？
+The runtime only forwards headers listed in `request_header_allowlist` in
+`terraform.tfvars`. The MCP server reads them from the request context. The
+platform allows up to 20 headers of up to 4 KB each.
 
-Yes, but only via HTTP headers, and the two available paths differ in whether
-the value can be **trusted**. This matters more than the mechanism.
-
-可以，但只能通过 HTTP header，而两条路的区别在于这个值**能不能被信任**。
-这比机制本身更重要。
-
-Headers are forwarded only if allowlisted on the runtime
-(`request_header_allowlist` in `terraform.tfvars`). The MCP server then reads
-them from its request context. Platform limits: 20 headers, 4 KB each.
-
-只有在 Runtime 上加入白名单（`terraform.tfvars` 的 `request_header_allowlist`）
-的 header 才会被转发，MCP server 从请求上下文读取。平台上限：20 个 header，
-每个 4 KB。
-
-| | Verified identity / 可验证身份 | Context hint / 上下文提示 |
+| | Verified identity | Unverified hint |
 |---|---|---|
 | Inbound auth | `CUSTOM_JWT` | `AWS_IAM` (SigV4) or `CUSTOM_JWT` |
-| Header | `Authorization` (the JWT itself) | `X-Amzn-Bedrock-AgentCore-Runtime-Custom-*` |
-| Who sets the value | the IdP, signed | the client, unsigned |
-| Server can trust it? | **Yes** — validate the signature and read claims | **No** — any caller can put any value there |
-| China-region catch | IdP cannot be Cognito, must be publicly resolvable | none |
+| Header | `Authorization` (the JWT) | `X-Amzn-Bedrock-AgentCore-Runtime-Custom-*` |
+| Set by | the IdP, signed | the client, unsigned |
+| Can the server trust it? | yes, after validating the signature | no, any caller can set any value |
+| China-region limit | IdP cannot be Cognito and must be publicly resolvable | none |
 
 ```hcl
 # Verified: forward the JWT so the server can read user claims.
-# Only works alongside jwt_discovery_url.
+# Only works together with jwt_discovery_url.
 request_header_allowlist = ["Authorization"]
 
-# Unverified: pass a user id as a hint. Fine for logging and session
-# scoping among trusted internal clients; NOT an authorization control.
+# Unverified: pass a user id as a hint. Fine for logging and per-user
+# sessions among trusted internal clients. Not an access control.
 request_header_allowlist = ["X-Amzn-Bedrock-AgentCore-Runtime-Custom-UserId"]
 ```
 
-Two hard constraints worth knowing:
+Two hard limits:
 
-两个硬约束：
+- The SigV4 caller ARN is never forwarded. Headers starting with `x-amz-` or
+  `x-amzn-` are reserved for request signing and the allowlist rejects them.
+  The only exception is `X-Amzn-Bedrock-AgentCore-Runtime-Custom-*`. Under
+  SigV4 the server cannot verify who called it. CloudTrail still records the
+  real principal for auditing.
+- Forwarding `Authorization` requires `CUSTOM_JWT`. The platform rejects it on
+  a SigV4-only runtime, so you choose either verified identity or SigV4.
 
-- **The SigV4 caller ARN is never forwarded.** Headers beginning `x-amz-` /
-  `x-amzn-` are reserved for request signing and rejected by the allowlist
-  (the only exception is `X-Amzn-Bedrock-AgentCore-Runtime-Custom-*`). So under
-  SigV4 there is no way for the server to learn *verifiably* who called it.
-  CloudTrail still records the real principal, so you keep an audit trail —
-  just not an in-band one the server can act on.
-  **SigV4 的调用方 ARN 不会被转发。** `x-amz-` / `x-amzn-` 前缀的 header 被
-  保留给请求签名，白名单直接拒绝（唯一例外是
-  `X-Amzn-Bedrock-AgentCore-Runtime-Custom-*`）。所以 SigV4 下 server 无法
-  *可验证地*知道是谁调的。审计仍在 —— CloudTrail 记录真实 principal ——
-  只是 server 自己拿不到、没法据此做判断。
-- **`Authorization` requires `CUSTOM_JWT`.** The platform rejects it on a
-  SigV4-only runtime. So verified identity propagation and SigV4 are mutually
-  exclusive: pick one.
-  **转发 `Authorization` 必须配 `CUSTOM_JWT`。** 纯 SigV4 的 Runtime 上平台
-  会拒绝。所以"可验证的身份透传"和 SigV4 二者只能选一个。
+For an internal platform with trusted clients, SigV4 plus an unverified
+user-id header is usually enough for logging and per-user sessions. If a
+security decision depends on the caller's identity, use `CUSTOM_JWT`.
 
-Practical read: for an internal platform with trusted clients, SigV4 plus an
-unverified user-id header covers logging and per-user session scoping, which is
-usually all that is wanted. If a *security decision* depends on who the caller
-is, you need `CUSTOM_JWT`.
+#### Giving different callers different AWS permissions
 
-实际取舍：内部平台、客户端可信的话，SigV4 + 不可验证的 user-id header 足够
-支撑日志和按用户分会话，通常需求就到这里。但如果有**安全决策**依赖调用方
-身份，就必须上 `CUSTOM_JWT`。
+From least to most work:
 
-### Differentiated AWS permissions per caller
-### 按调用方区分 AWS 权限
+1. **One runtime per permission level.** Deploy the same image twice with
+   different execution roles and give each client access to the one it needs.
+   An idle runtime costs nothing, so this is the cheapest option.
+2. **Pass the target role in the tool call.** The `aws-api` fork accepts a
+   `role_arn` argument. Limit the execution role's `sts:AssumeRole` to the
+   roles you approve.
+3. **Switch to `CUSTOM_JWT` and use claims.** The server then sees the
+   caller's identity and can apply per-user rules itself. This takes the most
+   work, and in the China regions the IdP cannot be Cognito.
 
-Three options, in increasing effort:
+### Client credentials
 
-三个选项，成本递增：
+You do not need access keys. The proxy uses the standard boto3 credential
+chain, so whatever your AWS CLI uses also works here. In order of preference:
 
-1. **One runtime per permission tier.** Deploy the same image twice with
-   different execution roles, and grant each client only the tier it needs.
-   Cheapest, since a runtime costs nothing while idle.
-   **按权限档位拆 Runtime** —— 同一镜像部署两份、挂不同执行角色，按需授权。
-   最省，因为 Runtime 空闲不计费。
-2. **Pass the target role in the tool call.** The `aws-api` fork already accepts
-   a `role_arn` argument; keep the execution role's `sts:AssumeRole` narrow so
-   only approved roles are reachable.
-   **在工具调用里传目标角色** —— fork 版 `aws-api` 已支持 `role_arn` 参数，
-   把执行角色的 `sts:AssumeRole` 范围收紧即可。
-3. **Switch to `CUSTOM_JWT` and carry claims.** The caller's identity then
-   reaches the server, which can enforce per-user logic itself. Most work, and
-   in the China regions the IdP cannot be Cognito.
-   **改用 `CUSTOM_JWT` 并传递 claim** —— 调用方身份能到 server 内部，由
-   server 自己做按用户的判断。工作量最大，且中国区 IdP 不能用 Cognito。
-
----
-
-## Client credentials / 客户端凭证
-
-**No access keys required.** The proxy uses the standard boto3 credential
-chain, so whatever already authenticates your AWS CLI works. In preference
-order:
-
-**不需要 AKSK。** 代理走标准 boto3 凭证链，你的 AWS CLI 能用的东西它就能用。
-按推荐顺序：
-
-| Method / 方式 | Config / 配置 | Notes |
+| Method | Setup | Notes |
 |---|---|---|
-| IAM Identity Center (SSO) | `aws sso login --profile <p>` then `AWS_PROFILE=<p>` | **Best.** Short-lived credentials, auto-refreshed, central revocation. IAM Identity Center is available in the China regions. 最佳：短期凭证、自动续期、集中吊销。 |
-| Assume-role profile | `~/.aws/config` with `role_arn` + `source_profile` | Good for cross-account. STS session is short-lived. |
-| EC2 / ECS instance role | nothing | Zero config when the client runs on AWS. |
-| Static access keys | `~/.aws/credentials` | Works, but a long-lived secret on disk — exactly what SigV4 was meant to avoid. 能用，但盘上留了长期密钥，与改用 SigV4 的初衷相悖。 |
+| IAM Identity Center (SSO) | `aws sso login --profile <p>`, then `AWS_PROFILE=<p>` | Recommended. Short-lived credentials that refresh automatically and can be revoked centrally. Available in the China regions. |
+| Assume-role profile | `~/.aws/config` with `role_arn` and `source_profile` | Good for cross-account access. The STS session is short-lived. |
+| EC2 or ECS instance role | nothing | No setup when the client runs on AWS. |
+| Static access keys | `~/.aws/credentials` | Works, but leaves a long-lived secret on disk, which SigV4 is meant to avoid. |
 
-Put the **profile name**, not credentials, in the MCP config. Never paste an
-access key into `mcp.json` — these files routinely get committed.
+Put only the profile name in the MCP config. Do not paste an access key into
+`mcp.json`, because these files often end up in git.
 
-MCP 配置里只放 **profile 名**，不要放凭证。永远不要把 AKSK 粘进 `mcp.json` ——
-这类文件经常被误提交。
+### Client configuration
 
----
+#### Why a proxy is needed
 
-## Client configuration / 客户端配置
+An MCP client can either start a local process and talk JSON-RPC over stdio,
+or open an HTTPS connection with fixed headers. AgentCore Runtime uses SigV4,
+and a SigV4 signature is computed for each request from the body hash and a
+timestamp, so it cannot be a fixed header. A local process has to sign the
+requests.
 
-### Why a proxy is required / 为什么必须有代理
-
-MCP clients can do two things: spawn a local process and talk JSON-RPC over
-stdio, or open HTTPS with **static** headers. AgentCore Runtime authenticates
-with SigV4, and a SigV4 signature is derived per request from the body hash and
-a timestamp — it cannot be a fixed header. So something local has to sign.
-
-MCP 客户端只会两件事：启动本地进程走 stdio，或者带**固定** header 发 HTTPS。
-而 AgentCore Runtime 用 SigV4，签名是每个请求根据 body 哈希和时间戳算出来的，
-不可能写成固定 header。所以必须有个本地进程来签名。
-
-This is not an AgentCore quirk — it is a structural gap in MCP: the spec defines
-OAuth as the auth mechanism, and SigV4 is not part of it. AWS ships an official
-proxy for exactly this, and this project uses it.
-
-这不是 AgentCore 的特殊限制，而是 MCP 生态的结构性缺口：规范只定义了 OAuth，
-SigV4 不在其中。AWS 为此出了官方代理，本项目直接用它。
+This applies to MCP in general, not only to AgentCore: the MCP spec defines
+OAuth for authentication and does not cover SigV4. AWS publishes an official
+proxy for this case, and this project uses it.
 
 ```
 client --stdio--> mcp-proxy-for-aws --SigV4 HTTPS--> AgentCore Runtime --> :8000/mcp
 ```
 
-> The same pattern applies to any remote MCP server needing per-request
-> credentials. `mcp-remote` is its OAuth equivalent. Only static-token servers
-> can be configured as plain `url` + `headers`.
->
-> 任何需要"每请求动态凭证"的远程 MCP 都是这个模式。`mcp-remote` 是 OAuth 版的
-> 等价物。只有静态 Token 的 server 才能直接用 `url` + `headers`。
+Any remote MCP server that needs per-request credentials works this way.
+`mcp-remote` does the same for OAuth. Only servers with a static token can be
+configured as a plain `url` plus `headers`.
 
-### Generate the config / 生成配置
+#### Generate the config
 
-Do not hand-copy ARNs. This reads them from terraform output and prints a
-ready-to-paste block:
-
-不要手抄 ARN。这个脚本从 terraform output 读取并打印可直接粘贴的配置：
+The script reads the ARNs from terraform output and prints a block you can
+paste, so you do not copy ARNs by hand.
 
 ```powershell
 .\scripts\print-mcp-config.ps1                  # Kiro / Claude Desktop / Cline
@@ -373,10 +295,15 @@ ready-to-paste block:
 .\scripts\print-mcp-config.ps1 -Fallback        # bundled proxy instead
 ```
 
-Merge the printed entries into your client config and restart the client.
-把输出合并进客户端配置，然后重启客户端。
+```bash
+./scripts/print-mcp-config.sh
+./scripts/print-mcp-config.sh --client vscode
+./scripts/print-mcp-config.sh --fallback
+```
 
-### What it produces / 产出形态
+Merge the printed entries into your client config and restart the client.
+
+#### Example output
 
 ```json
 {
@@ -400,171 +327,519 @@ Merge the printed entries into your client config and restart the client.
 }
 ```
 
-**No credentials in the config** — only a profile name. The proxy re-reads
-credentials from disk on every request, so `aws sso login` takes effect
-immediately without restarting the client.
+The config holds a profile name and no credentials. The proxy reads the
+credentials from disk on every request, so after `aws sso login` the new
+session works without restarting the client.
 
-**配置里没有凭证** —— 只有 profile 名。代理每次请求都重新读磁盘凭证，所以
-`aws sso login` 之后立刻生效，不用重启客户端。
+For GitHub Copilot the top-level key is `servers` (not `mcpServers`), and
+each entry needs `"type": "stdio"`, because VS Code does not infer it. The
+`vscode` client option handles both. Open the file from the Command Palette
+with **MCP: Open Workspace Folder MCP Configuration**, and use Copilot in
+Agent mode, because Ask mode does not call MCP tools.
 
-For GitHub Copilot the top-level key is **`servers`** (not `mcpServers`) and
-each entry needs an explicit `"type": "stdio"` — VS Code will not infer it.
-`-Client vscode` handles both. Open the file via the Command Palette:
-**MCP: Open Workspace Folder MCP Configuration**, then use Copilot
-**Agent mode** — MCP tools are not offered in plain Ask mode.
+#### Two options to know
 
-Copilot 的顶层 key 是 **`servers`**（不是 `mcpServers`），且每项必须显式写
-`"type": "stdio"`，VS Code 不会推断。`-Client vscode` 已处理这两点。用命令面板
-**MCP: Open Workspace Folder MCP Configuration** 打开，然后用 Copilot 的
-**Agent 模式** —— 普通 Ask 模式不调 MCP 工具。
+Do not add `--read-only` to `aws-api`. It removes every tool not marked
+`readOnlyHint=true`, and that includes `call_aws`, the main tool of the
+server. On the deployed runtime the tool count dropped from 4 to 2, losing
+`call_aws` and `clear_assumed_role_cache`.
 
-### Two flags worth knowing / 两个值得知道的参数
+Enforce read-only on the server side instead, with
+`aws_api_read_operations_only` (default `true`). It sets
+`READ_OPERATIONS_ONLY` on the runtime, which keeps `call_aws` and refuses
+commands that change resources. IAM is still the main control: the execution
+role already has `ReadOnlyAccess`.
 
-**Do NOT use `--read-only` on `aws-api`.** It drops every tool not annotated
-`readOnlyHint=true`, which removes `call_aws` — the entire point of the server.
-Verified against the deployed runtime: the tool list goes from 4 tools to 2,
-losing `call_aws` and `clear_assumed_role_cache`.
+For several accounts, set `AWS_MCP_PROXY_PROFILES="prod dev staging"`. The
+agent can then pass `aws_profile` on each call and switch accounts without a
+restart.
 
-**`aws-api` 不要加 `--read-only`。** 它会丢掉所有没标注 `readOnlyHint=true` 的
-工具，`call_aws` 首当其冲 —— 那是这个 server 的全部意义。实测：工具数从 4 掉到
-2，`call_aws` 和 `clear_assumed_role_cache` 都没了。
+#### Fallback proxy
 
-Read-only enforcement belongs on the **server** instead, via
-`aws_api_read_operations_only` (default `true`), which sets
-`READ_OPERATIONS_ONLY` on the runtime. That keeps `call_aws` but refuses
-mutating commands. IAM remains the primary control — the execution role already
-carries `ReadOnlyAccess`.
+`scripts/mcp_stdio_proxy.py` does the same job in about 150 lines and needs
+only boto3. Use it when `uvx` is not available, or to check whether a problem
+comes from the official proxy. It also forces UTF-8 on stdio and strips a
+BOM, which the official proxy does not do. Try it if you see
+`Invalid JSON: expected value at line 1 column 1`.
 
-只读限制应该放在 **server 侧**，用 `aws_api_read_operations_only`（默认 `true`）
-设置 Runtime 的 `READ_OPERATIONS_ONLY`。这样 `call_aws` 保留，但拒绝改动类命令。
-IAM 仍是主控 —— 执行角色本来就挂了 `ReadOnlyAccess`。
+Both proxies write logs to stderr only. The logs show up in the client's MCP
+log and do not interfere with the JSON-RPC stream on stdout.
 
-**Multi-account:** `AWS_MCP_PROXY_PROFILES="prod dev staging"` lets the agent
-pass `aws_profile` per call and switch accounts without a restart.
+### Inbound authorization
 
-**多账号：** `AWS_MCP_PROXY_PROFILES="prod dev staging"` 可以让 agent 按调用传
-`aws_profile`，不重启就切账号。
-
-### Fallback proxy / 备选代理
-
-`scripts/mcp_stdio_proxy.py` does the same job in ~150 lines with only boto3.
-Use it when `uvx` is unavailable, or to A/B a suspected proxy bug. It also
-forces UTF-8 on stdio and strips a BOM, which the official proxy does not —
-useful if you hit `Invalid JSON: expected value at line 1 column 1`.
-
-`scripts/mcp_stdio_proxy.py` 用约 150 行和 boto3 做同样的事。`uvx` 不可用、或者
-怀疑官方代理有问题想对照排查时用它。它还强制 stdio 为 UTF-8 并剥掉 BOM
-（官方代理没做），如果你遇到 `Invalid JSON: expected value at line 1 column 1`
-可以切过去试。
-
-Both proxies write diagnostics to **stderr** only, so they appear in the
-client's MCP log without corrupting the JSON-RPC stream on stdout.
-
-两个代理都只往 **stderr** 写日志，所以能在客户端 MCP 日志里看到，同时不污染
-stdout 上的 JSON-RPC 流。
-
----
-
-## Inbound authorization / 入站授权
-
-Default is **IAM SigV4** — recommended for internal platforms: existing
-IAM/SSO identities are reused, no long-lived secret is distributed, and
-CloudTrail attributes every call to a real principal.
-
-默认是 **IAM SigV4** —— 内部平台推荐：复用现有 IAM/SSO 身份、不下发长期
-密钥、CloudTrail 可归因到具体 principal。
+The default is IAM SigV4, which suits internal platforms: you reuse existing
+IAM or SSO identities, hand out no long-lived secrets, and CloudTrail records
+the principal of every call.
 
 To use OIDC JWT instead, set `jwt_discovery_url` in `terraform.tfvars`.
+In the China regions:
 
-**China-region constraints / 中国区限制**
+- An Amazon Cognito user pool cannot be the inbound authorizer.
+- Private IdPs are not supported. The discovery URL must be publicly
+  resolvable.
 
-- Amazon Cognito user pools **cannot** be used as an inbound authorizer.
-  Cognito 用户池**不能**用作入站授权方。
-- Private IdP configurations are unavailable; the discovery URL must be
-  publicly resolvable. 不支持私有 IdP，discovery URL 必须公网可解析。
+### AgentCore in the China regions
 
----
+Available in `cn-north-1` and `cn-northwest-1`: Runtime, Gateway, Identity,
+Code Interpreter, Browser, Observability.
 
-## AgentCore in the China regions / 中国区可用范围
+Not available yet: Memory, Policy, Harness, Evaluations, Optimizations,
+Knowledge Bases, Registry, Payments.
 
-Available in both `cn-north-1` and `cn-northwest-1`:
-**Runtime · Gateway · Identity · Code Interpreter · Browser · Observability**
+Of these, only the missing Memory changes how you design an agent. This
+project is not affected because both servers are stateless, but a multi-turn
+conversational agent needs its own memory layer. See section 6 of
+[`docs/alb-ecs-vs-agentcore.md`](docs/alb-ecs-vs-agentcore.md).
 
-Not yet available: **Memory · Policy · Harness · Evaluations · Optimizations ·
-Knowledge Bases · Registry · Payments**
-
-Memory's absence is the one that changes architecture. It does not affect this
-project (both servers are stateless), but any multi-turn conversational agent
-needs a hand-built memory layer. See
-[`docs/alb-ecs-vs-agentcore.md`](docs/alb-ecs-vs-agentcore.md) section 6.
-
-Memory 缺失是唯一会改变架构的一项。本项目不受影响（两个 server 都无状态），
-但多轮对话 Agent 需要自建记忆层，详见差异文档第 6 节。
-
-Feature coverage keeps expanding — re-check before trusting any "unavailable"
-entry:
-
-能力持续补齐中 —— 依赖"未上线"结论前请先实测：
+The list changes over time. Check in your account before relying on a
+feature being unavailable:
 
 ```bash
 aws bedrock-agentcore-control list-agent-runtimes --region cn-northwest-1 --no-cli-pager
 ```
 
----
+### Session limits
 
-## Session limits / 会话限制
-
-| Phase | Limit | Variable |
+| Limit | Value | Variable |
 |---|---|---|
-| Idle timeout / 空闲回收 | 15 min | `idle_session_timeout_seconds` |
-| Max lifetime / 会话上限 | 8 h | `max_session_lifetime_seconds` |
+| Idle timeout | 15 min | `idle_session_timeout_seconds` |
+| Maximum lifetime | 8 h | `max_session_lifetime_seconds` |
 
-MicroVM is the only capacity provider in the China regions. The Instances
-provider (14-day sessions, EC2-commitment-eligible) is **not** available, so
-8 hours is a hard ceiling and the session filesystem is always ephemeral.
+MicroVM is the only capacity type in the China regions. The Instances type
+(14-day sessions, covered by EC2 commitments) is not available, so 8 hours is
+the hard limit and the session filesystem is always temporary.
 
-中国区只有 MicroVM 容量类型。Instances（14 天会话、可用 EC2 预留抵扣）
-**未上线**，所以 8 小时是硬上限，会话文件系统始终是临时的。
-
----
-
-## Layout / 目录结构
+### Layout
 
 ```
 terraform/
-  main.tf              ECR + IAM roles + client invoke policy + Runtimes
-  build.tf             ARM64 CodeBuild builder
+  main.tf                 ECR, IAM roles, client invoke policy, runtimes
+  build.tf                ARM64 CodeBuild builder
 scripts/
-  build.ps1            trigger CodeBuild -> wait -> write image URIs to tfvars
-  build-and-push.sh    local alternative, needs Docker + buildx
-  update-ip-policy.ps1 source-IP allowlist, applied out-of-band (no IP in git)
-  print-mcp-config.ps1 generate client config from terraform output
-  mcp_stdio_proxy.py   fallback SigV4 bridge (official proxy preferred)
-  verify_runtime.py    one-shot check: initialize + tools/list
+  build.ps1 / .sh         start CodeBuild, wait, write image URIs to tfvars
+  build-and-push.sh       local build with Docker buildx
+  update-ip-policy.ps1 / .sh  source-IP allowlist, applied outside Terraform
+  print-mcp-config.ps1 / .sh  client config from terraform output
+  mcp_stdio_proxy.py      fallback SigV4 proxy
+  verify_runtime.py       one-shot check: initialize + tools/list
 docs/
-  alb-ecs-vs-agentcore.md    核心差异 / core differences
-  access-control.md          客户端部署与访问控制 / client deployment + access control
+  alb-ecs-vs-agentcore.md differences from the ALB + ECS setup
+  access-control.md       client deployment and access control
 ```
 
-> **Deploying to customers who cannot install the proxy?** Switch the runtime to
-> `CUSTOM_JWT` and clients connect with a plain URL + `Authorization: Bearer` —
-> no local install, no AWS credentials. See
-> [`docs/access-control.md`](docs/access-control.md).
->
-> **客户端装不了代理？** 把 Runtime 改成 `CUSTOM_JWT`，客户端用 URL +
-> `Authorization: Bearer` 直连，不装任何东西、不需要 AWS 凭证。详见
-> [`docs/access-control.md`](docs/access-control.md)。
+If clients cannot install the proxy, switch the runtime to `CUSTOM_JWT`.
+Clients then connect with a URL and an `Authorization: Bearer` header,
+without installing anything or holding AWS credentials. See
+[`docs/access-control.md`](docs/access-control.md).
 
----
-
-## Cleanup / 清理
+### Cleanup
 
 ```bash
-cd terraform && terraform destroy
+cd terraform
+terraform destroy
 ```
+
+### License
+
+Apache-2.0
 
 ---
 
-## License
+## 中文
+
+在亚马逊云科技中国区（`cn-north-1`、`cn-northwest-1`）的 Amazon Bedrock
+AgentCore Runtime 上运行 AWS MCP Server `aws-api` 和 `aws-doc`。
+
+这是一个参考项目，功能和
+[mcp-hub-on-ecs](https://github.com/mengchencloud/mcp-hub-on-ecs) 相同，后者把
+server 跑在 ALB 后面的 ECS Fargate 上。这里不用 ALB、不建 VPC、不发 Bearer
+Token，也没有常驻任务。
+
+### 为什么用 AgentCore
+
+ALB + ECS 方案里，TLS 终结、路径路由、Token 签发和轮换、带 NAT 的 VPC、安全组
+白名单都要自己管，Fargate 任务还要 7×24 计费。AgentCore Runtime 把这些都接管了，
+并且每个会话跑在单独的 microVM 里。它也有限制，见
+[`docs/alb-ecs-vs-agentcore.md`](docs/alb-ecs-vs-agentcore.md)。
+
+| | ALB + ECS | AgentCore |
+|---|---|---|
+| 每个服务的资源数 | 约 8 个 | 1 个 |
+| 共享基础设施 | VPC、NAT、ALB、ACM、DNS、安全组 | 无 |
+| 计费 | 按任务秒数，7×24 | 按实际使用的 CPU 和内存 |
+| 客户端认证 | 长期有效的 Bearer Token | IAM SigV4 |
+| 隔离 | 共享进程 | 每个会话一个 microVM |
+
+### 服务
+
+| 服务 | 作用 | 源码分支 | 不用上游的原因 |
+|---|---|---|---|
+| `aws-api` | 执行 AWS CLI 命令 | `feat/cross-account-support` | 上游不支持跨账号 `AssumeRole`（PR #2702） |
+| `aws-doc` | 搜索亚马逊云科技中国区文档 | `feature/aws-doc-streamable-http` | 上游没有 streamable-HTTP 传输（PR #2247） |
+
+两个镜像都从 `awslabs/mcp` 的 fork
+[mengchencloud/mcp](https://github.com/mengchencloud/mcp) 构建。`aws-doc` 必须用
+fork：AgentCore Runtime 只能托管 streamable-HTTP 的 MCP server，而上游版本只支持
+stdio。两个 PR 合并进上游后，可以改回从 `awslabs/mcp` 构建（见
+`scripts/build-and-push.sh` 文件头）。
+
+成本采集、脚本执行、工单这类内部或针对特定账号的 server 不在本项目里。
+
+### 前置条件
+
+- 一个亚马逊云科技中国区账号
+- Terraform 1.5 及以上，AWS provider 6.60 及以上（需要 `aws_bedrockagentcore_*`
+  资源）
+- Python 3.9 及以上，装好 `boto3`（验证脚本和 Linux 脚本要用）
+- Linux 脚本另需 bash 4 及以上、AWS CLI v2、`curl`
+- 只有在本机构建镜像时才需要 Docker 和 buildx
+
+AgentCore Runtime 只接受 ARM64 镜像。x86_64 镜像能通过 API 创建，但容器起不来。
+
+### 快速开始
+
+每个脚本都有 Windows 版（`.ps1`）和 Linux 版（`.sh`），行为一致。镜像在目标区域的
+ARM64 CodeBuild 上构建，本机不需要 Docker。
+
+#### 1. 创建 ECR 仓库、IAM 角色和构建项目
+
+Windows（PowerShell）：
+
+```powershell
+cd terraform
+copy terraform.tfvars.example terraform.tfvars
+terraform init
+terraform apply "-target=aws_ecr_repository.mcp" "-target=aws_ecr_lifecycle_policy.mcp" "-target=aws_codebuild_project.builder" "-target=aws_iam_role_policy.codebuild"
+```
+
+PowerShell 会拆开没加引号的 `-target=...`，所以每个参数都加了引号。
+
+Linux：
+
+```bash
+cd terraform
+cp terraform.tfvars.example terraform.tfvars
+terraform init
+terraform apply -target=aws_ecr_repository.mcp -target=aws_ecr_lifecycle_policy.mcp \
+  -target=aws_codebuild_project.builder -target=aws_iam_role_policy.codebuild
+```
+
+#### 2. 构建并推送 ARM64 镜像
+
+```powershell
+cd ..
+.\scripts\build.ps1                    # 两个服务
+.\scripts\build.ps1 -Service aws-doc   # 只构建一个
+```
+
+```bash
+cd ..
+./scripts/build.sh                     # 两个服务
+./scripts/build.sh aws-doc             # 只构建一个
+```
+
+推送前，构建会检查 `docker image inspect --format '{{.Architecture}}'` 的结果是
+`arm64`。成功后脚本把镜像 URI 写进 `terraform.tfvars`。
+
+想在本机用 Docker 构建，可以用 `scripts/build-and-push.sh`（需要
+`docker buildx`）。
+
+#### 3. 创建 Runtime
+
+```bash
+cd terraform
+terraform apply
+```
+
+每个 Runtime 创建大约需要 4 分钟。
+
+#### 4. 只允许自己的来源 IP
+
+```powershell
+cd ..
+.\scripts\update-ip-policy.ps1          # 自动检测本机公网 IP
+.\scripts\update-ip-policy.ps1 -Show    # 查看已挂的策略
+.\scripts\update-ip-policy.ps1 -Remove  # 取消限制
+```
+
+```bash
+cd ..
+./scripts/update-ip-policy.sh            # 自动检测本机公网 IP
+./scripts/update-ip-policy.sh --show
+./scripts/update-ip-policy.sh --remove
+./scripts/update-ip-policy.sh --dry-run  # 只打印策略，不应用
+```
+
+脚本直接调用 AgentCore API，IP 不会写进 `terraform.tfvars`，也不会进 tfstate。
+`allowed_source_cidrs` 保持不设，Terraform 就不会报漂移。
+
+如果有 AgentCore Gateway 调用这些 Runtime，它的请求不是从你的 IP 发出的。用
+`-ExemptPrincipalArns <role-arn>`（Windows）或 `--exempt <role-arn>`（Linux）放行
+Gateway 的角色，其他调用方仍然受 IP 限制。
+
+#### 5. 验证
+
+```bash
+python scripts/verify_runtime.py --from-terraform --service aws-api
+python scripts/verify_runtime.py --from-terraform --service aws-doc
+```
+
+只有 server 返回的工具列表不为空时，脚本才以 0 退出。
+
+### 权限模型
+
+权限分两层，彼此独立。
+
+```
+        ┌─ 第一层：入站 ─────────────┐   ┌─ 第二层：出站 ───────────────┐
+client ─┤ 调用方自己的 IAM 身份      ├──>┤ Runtime 执行角色             ├──> AWS API
+        │ bedrock-agentcore:         │   │ ReadOnlyAccess               │
+        │   InvokeAgentRuntime       │   │ sts:AssumeRole -> 目标账号   │
+        └────────────────────────────┘   └──────────────────────────────┘
+          谁可以调用                        server 能做什么
+```
+
+**第一层：谁可以调用 Runtime。** 这一层取代了 Bearer Token。Terraform 已经建好
+对应的 policy，挂到运行 MCP 客户端的身份上即可：
+
+```bash
+terraform output -raw client_attach_command
+# aws iam attach-role-policy --role-name <your-client-role> \
+#   --policy-arn arn:aws-cn:iam::<acct>:policy/agentcore-mcp-hub-client-invoke ...
+```
+
+这个 policy 只授予这几个 Runtime 上的 `bedrock-agentcore:InvokeAgentRuntime`。
+它同时列出 `<runtime-arn>` 和 `<runtime-arn>/*`，因为 AWS 会分别对 Runtime 和它的
+endpoint 做授权检查。只授权 Runtime ARN 的话，调用会返回 `AccessDenied`。
+
+**第二层：`aws-api` 在 AWS 里能做什么。** 这些权限来自 Runtime 执行角色，和调用方
+无关，用法与 ECS Task Role 相同：本账号用 `ReadOnlyAccess`，跨账号用
+`sts:AssumeRole`。角色由 Terraform 创建并挂载。
+
+调用方的身份不会传到下游的 AWS API 调用。所有能调用 Runtime 的人拿到的 AWS 权限都
+一样。SigV4 决定的是能不能调用 server，而不是 server 能做什么。原来的 ALB 方案也是
+这样（一个共享 Token、一个共享 Task Role），两种方案都做不到按用户授权。
+
+#### 把调用方身份传进 Runtime
+
+可以通过 HTTP header 传身份，有两种做法，区别在于 server 能不能信任这个值。
+
+Runtime 只转发 `terraform.tfvars` 里 `request_header_allowlist` 列出的 header，
+MCP server 从请求上下文读取。平台最多允许 20 个 header，每个不超过 4 KB。
+
+| | 可验证的身份 | 不可验证的提示 |
+|---|---|---|
+| 入站认证 | `CUSTOM_JWT` | `AWS_IAM`（SigV4）或 `CUSTOM_JWT` |
+| Header | `Authorization`（JWT 本身） | `X-Amzn-Bedrock-AgentCore-Runtime-Custom-*` |
+| 由谁设置 | IdP，带签名 | 客户端，无签名 |
+| server 能否信任 | 能，验证签名后读取 claim | 不能，任何调用方都能填任意值 |
+| 中国区限制 | IdP 不能是 Cognito，且必须公网可解析 | 无 |
+
+```hcl
+# Verified: forward the JWT so the server can read user claims.
+# Only works together with jwt_discovery_url.
+request_header_allowlist = ["Authorization"]
+
+# Unverified: pass a user id as a hint. Fine for logging and per-user
+# sessions among trusted internal clients. Not an access control.
+request_header_allowlist = ["X-Amzn-Bedrock-AgentCore-Runtime-Custom-UserId"]
+```
+
+两条硬性限制：
+
+- SigV4 的调用方 ARN 不会被转发。`x-amz-`、`x-amzn-` 开头的 header 保留给请求
+  签名，白名单会拒绝，唯一例外是 `X-Amzn-Bedrock-AgentCore-Runtime-Custom-*`。
+  所以在 SigV4 下，server 无法验证是谁调用的。审计不受影响，CloudTrail 仍然记录
+  真实的 principal。
+- 转发 `Authorization` 必须用 `CUSTOM_JWT`，纯 SigV4 的 Runtime 会拒绝。可验证的
+  身份传递和 SigV4 只能二选一。
+
+内部平台、客户端可信的情况下，SigV4 加一个不可验证的 user-id header，一般就够用来
+记日志和按用户区分会话。如果有安全决策依赖调用方身份，就要用 `CUSTOM_JWT`。
+
+#### 给不同调用方不同的 AWS 权限
+
+按工作量从小到大：
+
+1. **按权限级别拆 Runtime。** 同一个镜像部署两份，挂不同的执行角色，每个客户端只
+   授权它需要的那个。Runtime 空闲时不收费，所以这是最省的做法。
+2. **在工具调用里传目标角色。** fork 版 `aws-api` 支持 `role_arn` 参数。把执行角色
+   的 `sts:AssumeRole` 限定在你批准的角色范围内。
+3. **改用 `CUSTOM_JWT`，通过 claim 传身份。** server 能拿到调用方身份，自己做按用户
+   的判断。工作量最大，而且中国区的 IdP 不能用 Cognito。
+
+### 客户端凭证
+
+不需要 AKSK。代理使用标准的 boto3 凭证链，AWS CLI 能用的凭证这里都能用。按推荐
+顺序：
+
+| 方式 | 配置 | 说明 |
+|---|---|---|
+| IAM Identity Center（SSO） | `aws sso login --profile <p>`，然后设 `AWS_PROFILE=<p>` | 推荐。短期凭证，自动续期，可以集中吊销。中国区可用。 |
+| Assume-role profile | `~/.aws/config` 里配 `role_arn` 和 `source_profile` | 适合跨账号。STS 会话是短期的。 |
+| EC2 或 ECS 实例角色 | 无需配置 | 客户端跑在 AWS 上时直接可用。 |
+| 静态 AKSK | `~/.aws/credentials` | 能用，但磁盘上会留长期密钥，这正是改用 SigV4 想避免的。 |
+
+MCP 配置里只写 profile 名。不要把 AKSK 粘进 `mcp.json`，这类文件经常被提交进 git。
+
+### 客户端配置
+
+#### 为什么需要代理
+
+MCP 客户端要么启动本地进程、通过 stdio 走 JSON-RPC，要么带固定 header 发 HTTPS
+请求。AgentCore Runtime 用 SigV4，签名要根据每个请求的 body 哈希和时间戳计算，没法
+写成固定 header，所以需要本地进程来签名。
+
+这是 MCP 本身的情况，不只是 AgentCore：MCP 规范定义的认证方式是 OAuth，没有覆盖
+SigV4。AWS 为此发布了官方代理，本项目直接用它。
+
+```
+client --stdio--> mcp-proxy-for-aws --SigV4 HTTPS--> AgentCore Runtime --> :8000/mcp
+```
+
+所有需要每次请求动态凭证的远程 MCP server 都是这种接法，`mcp-remote` 是 OAuth 场景
+下的同类工具。只有使用静态 Token 的 server 才能直接配成 `url` 加 `headers`。
+
+#### 生成配置
+
+脚本从 terraform output 读取 ARN，打印可以直接粘贴的配置，不用手抄 ARN。
+
+```powershell
+.\scripts\print-mcp-config.ps1                  # Kiro / Claude Desktop / Cline
+.\scripts\print-mcp-config.ps1 -Client vscode   # VS Code 里的 GitHub Copilot
+.\scripts\print-mcp-config.ps1 -Fallback        # 改用自带的代理
+```
+
+```bash
+./scripts/print-mcp-config.sh
+./scripts/print-mcp-config.sh --client vscode
+./scripts/print-mcp-config.sh --fallback
+```
+
+把输出的条目合并进客户端配置，然后重启客户端。
+
+#### 输出示例
+
+```json
+{
+  "mcpServers": {
+    "aws-doc-agentcore": {
+      "command": "uvx",
+      "args": [
+        "mcp-proxy-for-aws-cli@latest",
+        "<invoke endpoint from terraform output>",
+        "--service", "bedrock-agentcore",
+        "--region", "cn-northwest-1"
+      ],
+      "env": {
+        "AWS_PROFILE": "default",
+        "UV_DEFAULT_INDEX": "https://pypi.tuna.tsinghua.edu.cn/simple"
+      },
+      "autoApprove": ["read_documentation", "get_available_services"],
+      "timeout": 180000
+    }
+  }
+}
+```
+
+配置里只有 profile 名，没有凭证。代理每次请求都重新从磁盘读凭证，所以
+`aws sso login` 之后不用重启客户端就能用。
+
+GitHub Copilot 的顶层 key 是 `servers`（不是 `mcpServers`），每个条目还要写
+`"type": "stdio"`，VS Code 不会自己推断。脚本的 `vscode` 选项会处理这两点。在命令
+面板里用 **MCP: Open Workspace Folder MCP Configuration** 打开配置文件，然后在
+Copilot 的 Agent 模式下使用，Ask 模式不会调用 MCP 工具。
+
+#### 两个要注意的参数
+
+`aws-api` 不要加 `--read-only`。它会去掉所有没有标注 `readOnlyHint=true` 的工具，
+其中就包括这个 server 的主要工具 `call_aws`。在已部署的 Runtime 上实测，工具数从 4
+个变成 2 个，`call_aws` 和 `clear_assumed_role_cache` 都没了。
+
+只读限制应该放在 server 端，用 `aws_api_read_operations_only`（默认 `true`）在
+Runtime 上设置 `READ_OPERATIONS_ONLY`。这样 `call_aws` 还在，但会拒绝修改资源的
+命令。主要的控制仍然是 IAM，执行角色本来就只挂了 `ReadOnlyAccess`。
+
+多账号场景下，设置 `AWS_MCP_PROXY_PROFILES="prod dev staging"`，agent 就能在每次
+调用时传 `aws_profile`，不用重启就切换账号。
+
+#### 备用代理
+
+`scripts/mcp_stdio_proxy.py` 用大约 150 行代码做同样的事，只依赖 boto3。没有 `uvx`
+时可以用它，也可以用来判断问题是不是出在官方代理上。它会把 stdio 强制设成 UTF-8 并
+去掉 BOM，官方代理不做这一步。遇到
+`Invalid JSON: expected value at line 1 column 1` 时可以换它试试。
+
+两个代理都只把日志写到 stderr。日志会出现在客户端的 MCP 日志里，不影响 stdout 上的
+JSON-RPC 数据。
+
+### 入站授权
+
+默认用 IAM SigV4，适合内部平台：直接用现有的 IAM 或 SSO 身份，不用分发长期密钥，
+CloudTrail 能记录每次调用的 principal。
+
+要改用 OIDC JWT，在 `terraform.tfvars` 里设置 `jwt_discovery_url`。中国区的限制：
+
+- Amazon Cognito 用户池不能作为入站授权方。
+- 不支持私有 IdP，discovery URL 必须公网可解析。
+
+### AgentCore 在中国区的可用范围
+
+`cn-north-1` 和 `cn-northwest-1` 都可用：Runtime、Gateway、Identity、Code
+Interpreter、Browser、Observability。
+
+暂未上线：Memory、Policy、Harness、Evaluations、Optimizations、Knowledge
+Bases、Registry、Payments。
+
+其中只有 Memory 的缺失会影响 agent 的设计。本项目的两个 server 都是无状态的，不受
+影响；多轮对话的 agent 则需要自己做记忆层。详见
+[`docs/alb-ecs-vs-agentcore.md`](docs/alb-ecs-vs-agentcore.md) 第 6 节。
+
+可用范围会变化。依赖某项功能"还没上线"之前，先在账号里实测：
+
+```bash
+aws bedrock-agentcore-control list-agent-runtimes --region cn-northwest-1 --no-cli-pager
+```
+
+### 会话限制
+
+| 限制 | 值 | 变量 |
+|---|---|---|
+| 空闲超时 | 15 分钟 | `idle_session_timeout_seconds` |
+| 最长存活时间 | 8 小时 | `max_session_lifetime_seconds` |
+
+中国区只有 MicroVM 这一种容量类型。Instances 类型（会话最长 14 天，可以用 EC2
+承诺抵扣）没有上线，所以 8 小时是硬上限，会话的文件系统也始终是临时的。
+
+### 目录结构
+
+```
+terraform/
+  main.tf                 ECR、IAM 角色、客户端调用 policy、Runtime
+  build.tf                ARM64 CodeBuild 构建项目
+scripts/
+  build.ps1 / .sh         触发 CodeBuild，等待完成，把镜像 URI 写进 tfvars
+  build-and-push.sh       本机用 Docker buildx 构建
+  update-ip-policy.ps1 / .sh  来源 IP 白名单，在 Terraform 之外应用
+  print-mcp-config.ps1 / .sh  根据 terraform output 生成客户端配置
+  mcp_stdio_proxy.py      备用 SigV4 代理
+  verify_runtime.py       一次性检查：initialize + tools/list
+docs/
+  alb-ecs-vs-agentcore.md 与 ALB + ECS 方案的差异
+  access-control.md       客户端部署与访问控制
+```
+
+如果客户端装不了代理，可以把 Runtime 改成 `CUSTOM_JWT`。客户端用 URL 加
+`Authorization: Bearer` header 直接连接，不用安装任何东西，也不需要 AWS 凭证。详见
+[`docs/access-control.md`](docs/access-control.md)。
+
+### 清理
+
+```bash
+cd terraform
+terraform destroy
+```
+
+### 许可证
 
 Apache-2.0
